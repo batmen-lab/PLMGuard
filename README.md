@@ -127,8 +127,6 @@ All figures and metrics are saved under `results/`.
 
 ## Test pipeline
 
-> **Note:** This repository is designed to test the methods evaluated in the paper. A standalone tool for testing custom search methods is coming soon.
-
 ### Prepare sequence database variants
 
 Generate all FASTA variants required by the six experiments from the base `astral.fa`. Run from `src/`:
