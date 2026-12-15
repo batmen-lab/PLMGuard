@@ -13,24 +13,6 @@ matplotlib>=3.10.3,<4
 seaborn>=0.13.2,<1
 scikit-learn>=1.7.0,<2
 tqdm>=4.67.1,<5
-
-# Experiment 1 — mutant FASTA generation (utils/fasta_utils.py --type mutant).
-# Not needed to reproduce the figures from the released data.
 pyvolve>=1.1.0,<2
 
-# Experiment 2 — structure mutant generation (utils/struct_perturb.py and
-# utils/struct_ref2015.py) additionally needs PyRosetta and the TM-align binary at
-# libs/TMalign (see README step 2). Not needed to reproduce the figures from the
-# released data, and it is a 3.1 GB install, so skip it unless you are regenerating
-# the mutant structures.
-# PyRosetta is free for academic use but is not on PyPI, so it cannot be a line in
-# this file. The official helper (pyrosetta.org) installs it into this environment:
-#   pip install pyrosetta-installer
-#   python -c "import pyrosetta_installer; pyrosetta_installer.install_pyrosetta()"
-# The helper only resolves the current wheel URL for your OS and Python version and
-# pip-installs it, so installing that wheel directly works just as well.
 
-# Versions used for the results in the paper (Python 3.11.15, Linux x86-64):
-#   biopython 1.85, numpy 2.4.6, pandas 2.3.0, matplotlib 3.10.3, seaborn 0.13.2,
-#   scikit-learn 1.7.0, scipy 1.17.1 (pulled in by seaborn/pyvolve), tqdm 4.67.1,
-#   pyvolve 1.1.0, pyrosetta 2026.39+release.49e05e797c, TM-align 20220412

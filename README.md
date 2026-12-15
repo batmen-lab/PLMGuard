@@ -30,8 +30,8 @@ PLMGuard/
 └── src/                                  # Source code (this repository)
 ```
 
-- **Reference databses**, **Library dependencies (PLM methods)**, **Rosetta-mutated structures** — download from [zenodo](https://doi.org/10.5281/zenodo.19795993)
-- **PDB structures** - download from [pdbstyle-2.08](https://scop.berkeley.edu/downloads/pdbstyle/pdbstyle-sel-gs-bib-40-2.08.tgz)
+- **Reference databases** (including `astral_pdb/`), **Library dependencies (PLM methods)**, **Rosetta-mutated structures** — download from [zenodo](https://doi.org/10.5281/zenodo.19795993)
+- **PDB structures** — shipped inside the Zenodo `db` archive as `db/astral_pdb/`; or fetch from [pdbstyle-2.08](https://scop.berkeley.edu/downloads/pdbstyle/pdbstyle-sel-gs-bib-40-2.08.tgz) 
 - **Parsed search results** - see *Reproduce Figures from the Paper* section
 
 

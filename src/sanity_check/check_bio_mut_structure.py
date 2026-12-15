@@ -221,6 +221,9 @@ def plt_score_scatter(tables, fp_n, save_dir):
 def main():
     ap = argparse.ArgumentParser(description="Experiment 2: structure consistency")
     ap.add_argument("--fp", type=int, default=1, help="keep homologs ranked above the N-th false positive")
+    ap.add_argument("--pairs-dir", default="../data/db/tmp",
+                    help="the four homo_{tmalign,seqid}_{origin,mutrosetta}.pkl tables "
+                         "(Zenodo db archive, or rebuilt by utils/pair_scores.py)")
     a = ap.parse_args()
 
     data_type = list(PARAM)
@@ -230,7 +233,7 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(scatter_dir, exist_ok=True)
 
-    pairs = construct_homo_pairs("../data/db/tmp")
+    pairs = construct_homo_pairs(a.pairs_dir)
 
     tables = {}
     for dt in data_type:

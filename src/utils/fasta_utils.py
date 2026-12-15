@@ -208,4 +208,4 @@ if __name__ == "__main__":
     main(parser.parse_args())
 
 ### command
-# python utils/fasta_utils.py --fasta_url ../data/astral.fa
+# python utils/fasta_utils.py --fasta_url ../data/db/astral.fa --type to_tsv

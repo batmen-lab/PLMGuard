@@ -15,20 +15,18 @@ def run_pairewise_seq_identity_score(sequence1, sequence2):
     return best_sequence_identity, format_alignment(*align)
 
 
-def run_pairewise_TMscore(pdb_path1, pdb_path2):
+def run_pairewise_TMalign(pdb_path1, pdb_path2):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    tm_score_exe = os.path.abspath(os.path.join(current_dir, '../../libs/TMscore'))
-    
+    tmalign_exe = os.path.abspath(os.path.join(current_dir, '../../libs/TMalign'))
+
     output = subprocess.run(
-        [tm_score_exe, pdb_path1, pdb_path2],
+        [tmalign_exe, pdb_path1, pdb_path2],
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True
     )
-    result = output.stdout
-    
-    match = re.findall(r"TM-score\s*=\s*([\d\.]+)", result)
-    assert len(match) == 1, f"Expected one TM-score, found {len(match)} in result: {result}."
-    tm_scores = float(match[0])
-    
-    return tm_scores  
+
+    match = re.findall(r"TM-score\s*=\s*([\d\.]+)", output.stdout)
+    if not match:
+        return None
+    return float(match[1]) if len(match) > 1 else float(match[0])

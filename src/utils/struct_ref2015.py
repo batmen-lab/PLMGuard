@@ -192,7 +192,8 @@ def main():
     ap.add_argument("--out-dir", default=f"{RM}/mutant", help="where the designs go")
     ap.add_argument("--relax-dir", default=f"{RM}/mutant_fullrelax",
                     help="where the fully relaxed models go")
-    ap.add_argument("--ids-file", default=f"{RM}/query_ids.txt")
+    ap.add_argument("--ids-file", default="", help="the sampled domain ids, one per line; "
+                    "defaults to every <id>.pdb in --src-dir")
     ap.add_argument("--astral-fasta", default="../data/db/astral.fa")
     ap.add_argument("--mut-pct", type=float, default=60.0)
     ap.add_argument("--scorefxn", default="ref2015")
@@ -210,8 +211,14 @@ def main():
     a = ap.parse_args()
 
     assert a.suffix.startswith("mut"), "suffix must start with 'mut' (parser convention)"
-    ids = [x for x in a.ids.split(",") if x] if a.ids else \
-        [l.strip() for l in open(a.ids_file) if l.strip()]
+    if a.ids:
+        ids = [x for x in a.ids.split(",") if x]
+    elif a.ids_file:
+        ids = [l.strip() for l in open(a.ids_file) if l.strip()]
+    else:
+        # The released rosetta_mut archive ships the perturbed backbones but no id list,
+        # so the default is to take the ids from the backbones themselves.
+        ids = sorted(f[:-4] for f in os.listdir(a.src_dir) if f.endswith(".pdb"))
     if a.limit:
         ids = ids[:a.limit]
     # largest first, so the slowest domains do not all land at the end

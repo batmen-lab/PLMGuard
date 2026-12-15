@@ -233,7 +233,8 @@ def main():
     ap.add_argument("--out-dir", default="../data/rosetta_mut/origin_mc80")
     ap.add_argument("--src-dir", default="../data/rosetta_mut/crystal",
                     help="directory of starting backbones, <id>.pdb (cleaned single-model ASTRAL domains)")
-    ap.add_argument("--ids-file", default="../data/rosetta_mut/query_ids.txt", help="the 1000 sampled domain ids")
+    ap.add_argument("--ids-file", default="", help="the sampled domain ids, one per line; "
+                    "defaults to every <id>.pdb in --src-dir")
     ap.add_argument("--target", type=float, default=0.80)
     ap.add_argument("--lo", type=float, default=0.78)
     ap.add_argument("--hi", type=float, default=0.82)
@@ -268,8 +269,14 @@ def main():
     tmp_dir = f"{a.out_dir}/.tmp"
     os.makedirs(tmp_dir, exist_ok=True)
 
-    ids = [x for x in a.ids.split(",") if x] if a.ids else \
-        [l.strip() for l in open(a.ids_file) if l.strip()]
+    if a.ids:
+        ids = [x for x in a.ids.split(",") if x]
+    elif a.ids_file:
+        ids = [l.strip() for l in open(a.ids_file) if l.strip()]
+    else:
+        # The released rosetta_mut archive ships the 1000 starting backbones but no id
+        # list, so the default is to take the ids from the backbones themselves.
+        ids = sorted(f[:-4] for f in os.listdir(a.src_dir) if f.endswith(".pdb"))
     if a.limit:
         ids = ids[:a.limit]
 
