@@ -8,7 +8,7 @@ import numpy as np
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from utils.parser import parse_multilvl_homo_result_by_type, transform_dhr_scores
-from utils.plt_utils import get_method_name, get_color_set
+from utils.plt_utils import get_method_name, get_color_set, get_method_colors
 
 import logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)
@@ -33,7 +33,9 @@ def plt_compare_stage_joint_density_plot(data_type, save_dir, sample=True, sampl
             'tmvec': (0, 1.3),
             'plm': (0, 1.1),
             'dctdomain': (0, 1.2),
-            'dhr': (80, 170),              
+            'dhr': (80, 170),
+            'psiblast': (0, 650),
+            'hhblits': (0, 650),
             },
         'half_qrt': {
             'blastp': (0, 400),
@@ -43,7 +45,9 @@ def plt_compare_stage_joint_density_plot(data_type, save_dir, sample=True, sampl
             'tmvec': (0.2, 1.1),
             'plm': (0.1, 1.1),
             'dctdomain': (0, 0.7),
-            'dhr': (70, 170),            
+            'dhr': (70, 170),
+            'psiblast': (0, 350),
+            'hhblits': (0, 375),
         }
     }
   
@@ -75,7 +79,7 @@ def plt_compare_stage_joint_density_plot(data_type, save_dir, sample=True, sampl
             
             x_min = min(subgroup_df[col_x].min(), subgroup_df[col_y].min())
             x_max = max(subgroup_df[col_x].max(), subgroup_df[col_y].max())
-            x_min, x_max = truncated_range_map[type][dt]
+            x_min, x_max = truncated_range_map[type].get(dt, (0, np.percentile(np.r_[subgroup_df[col_x], subgroup_df[col_y]], 99)))
             
             g = sns.jointplot(
                 data=subgroup_df, x=col_x, y=col_y, 
@@ -142,8 +146,8 @@ def compare_metric(data_type, save_dir):
     results_df.to_csv(os.path.join(data_dir, f"metrics.csv"), index=False)
     
     # lollipop plot
-    fig, ax = plt.subplots(figsize=(10,4))
-    palette = get_color_set()
+    fig, ax = plt.subplots(figsize=(14,4))
+    palette = get_method_colors(data_type)
     y_line = 0
     values = []
     for dt in data_type:
@@ -221,7 +225,7 @@ def retrieve_data(url_origin, url_decoy, data_type, decoy_type, save_dir):
 
      
 def main():
-    data_type=['blastp', 'diamond', 'mmseq2', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
+    data_type=['blastp', 'diamond', 'mmseq2', 'psiblast', 'hhblits', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
     save_dir = "../results/check_pert_truncation"
 
     for decoy_type in ['trunchalf', 'truncqrt']:

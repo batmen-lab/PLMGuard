@@ -10,22 +10,21 @@ matplotlib.rcParams['pdf.fonttype'] = 42
 matplotlib.rcParams['ps.fonttype'] = 42
 
 def _extract_exp1_metric(url):
-    metric_df = pd.read_csv(url)
-    metric_df = metric_df.T
-    metric_df.columns = [
-        'exp1_auprc_origin_to_t1',
-        'exp1_auprc_t1_to_t2',
-        'exp1_auprc_t2_to_t3',
-        'exp1_auprc_t3_to_t4',
-        'exp1_auprc_t4_to_t5',
-    ]
-    return metric_df
+    # rows are mutation stages, columns are methods
+    metric_df = pd.read_csv(url, index_col=0).T
+    stage_names = {
+        'origin_to_mut_t1': 'exp1_auprc_origin_to_t1',
+        'mut_t1_to_mut_t2': 'exp1_auprc_t1_to_t2',
+        'mut_t2_to_mut_t3': 'exp1_auprc_t2_to_t3',
+        'mut_t3_to_mut_t4': 'exp1_auprc_t3_to_t4',
+        'mut_t4_to_mut_t5': 'exp1_auprc_t4_to_t5',
+    }
+    return metric_df[list(stage_names)].rename(columns=stage_names)
 
 def _extract_exp2_metric(url):
-    metric_df = pd.read_csv(url)
-    metric_df = metric_df.set_index('data_type')
-    metric_df = metric_df.filter(regex='mut_mean')
-    metric_df.columns = ['exp2_mean_auroc']
+    # written by check_bio_mut_structure.py: data_type, avg_norm_dist
+    metric_df = pd.read_csv(url).set_index('data_type')[['avg_norm_dist']]
+    metric_df.columns = ['exp2_avg_norm_dist']
     metric_df.index.name = None
     return metric_df
 
@@ -38,6 +37,9 @@ def _extract_exp3_metric(url):
     )
     metric_df.columns.name = None
     metric_df.index.name = None
+    # select by name: pivot() sorts the columns alphabetically (doubself, doubshuf), so
+    # renaming them by position would swap the two labels
+    metric_df = metric_df[['doubshuf', 'doubself']]
     metric_df.columns = [
         'exp3_avg_norm_dist_doubshuf',
         'exp3_avg_norm_dist_doubself',
@@ -55,7 +57,7 @@ def _extract_exp5_metric(url):
     metric_df = pd.read_csv(url)
     metric_df["abs_auroc_diff"] = (metric_df["auroc"] - 0.5).abs()
     metric_df = metric_df.groupby("data_type")["abs_auroc_diff"].mean().to_frame()
-    metric_df = metric_df[metric_df.index != "mmseq2"]
+    metric_df = metric_df[~metric_df.index.isin(["mmseq2", "diamond", "hhblits"])]
     metric_df.columns = ["exp5_avg_abs_auroc_diff"]
     metric_df.index.name = None
     return metric_df
@@ -65,7 +67,7 @@ def _extract_exp6_metric(url):
     metric_df["abs_auroc_diff"] = (metric_df["auroc"] - 0.5).abs()
     metric_df = metric_df.groupby("data_type")["abs_auroc_diff"].mean().to_frame()
     metric_df.columns = ["exp6_avg_abs_auroc_diff"]
-    for method in ['blastp', 'mmseq2', 'diamond']:
+    for method in ['blastp', 'mmseq2', 'diamond', 'psiblast', 'hhblits']:
         if method not in metric_df.index:
             metric_df.loc[method] = 0.0
     metric_df.index.name = None
@@ -139,7 +141,7 @@ def plot_bubble_overall(long_df, out_path):
     long_df["size"] = 30 + long_df["size_norm"] * (260 - 30)
 
     # Fixed method order
-    fixed_order = ['blastp', 'diamond', 'mmseq2', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
+    fixed_order = ['blastp', 'diamond', 'mmseq2', 'psiblast', 'hhblits', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
     available_ids = set(long_df["method_id"].unique())
     method_order = [get_method_name(m) for m in fixed_order if m in available_ids]
 
@@ -255,14 +257,14 @@ _EXTRACTORS = [
 
 # methods kept in data only for size scaling and hidden from the plot per exp group
 _DISPLAY_EXCLUDE = {
-    "exp6": {"blastp", "diamond", "mmseq2"},
+    "exp6": {"blastp", "diamond", "mmseq2", "psiblast", "hhblits"},
 }
 
 # exps whose size is normalized across all metrics in the group (vs. per metric)
 _SIZE_NORM_BY_EXP = {"exp1", "exp5", "exp6"}
 
 # exps where higher value is better → warm (Reds) colormap; others → cool (Blues)
-_WARM_EXP_GROUPS = {"exp1", "exp2"}
+_WARM_EXP_GROUPS = {"exp1"}
 
 _GROUP_LABEL_TEXTS = {
     "exp1": "Evolutionary\nplausibility",
@@ -279,7 +281,7 @@ _TICK_LABELS = {
     "exp1_auprc_t2_to_t3":           "AUPRC\n(t2 to t3)",
     "exp1_auprc_t3_to_t4":           "AUPRC\n(t3 to t4)",
     "exp1_auprc_t4_to_t5":           "AUPRC\n(t4 to t5)",
-    "exp2_mean_auroc":               "Mean\nAUROC",
+    "exp2_avg_norm_dist":            "Avg Norm\nDistance",
     "exp3_avg_norm_dist_doubshuf":   "Avg Norm\nDistance\n(Doubshuf)",
     "exp3_avg_norm_dist_doubself":   "Avg Norm\nDistance\n(Doubself)",
     "exp4_monotonicity_loss":        "Monotonicity\nLoss",
@@ -289,6 +291,7 @@ _TICK_LABELS = {
 
 
 def main():
+    # one metrics file per experiment, in _EXTRACTORS order
     metric_urls = [
         "../results/check_bio_evolution/data/metrics.csv",
         "../results/check_bio_structure/data/metrics.csv",
@@ -300,6 +303,11 @@ def main():
     save_dir = "../results/overall_performance"
     os.makedirs(save_dir, exist_ok=True)
     long_df = extract_metrics(metric_urls)
+
+    # the values behind every bubble, one row per (method, metric)
+    os.makedirs(os.path.join(save_dir, "data"), exist_ok=True)
+    long_df[["exp_group", "metric", "method_id", "method_name", "value"]].sort_values(
+        ["exp_group", "metric", "method_id"]).to_csv(os.path.join(save_dir, "data", "metrics.csv"), index=False)
     plot_bubble_overall(long_df, out_path=os.path.join(save_dir, "overall_performance_bubble.pdf"))
 
 

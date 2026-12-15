@@ -1,21 +1,16 @@
 import argparse
-import os, sys
+import os
 import pickle
-import seaborn as sns
-import pandas as pd
-import numpy as np
-from tqdm import tqdm
-import concurrent.futures
-from sklearn.metrics import roc_auc_score
+import sys
 
 import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
+import numpy as np
+import pandas as pd
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from utils.parser import check_muti_level_homolog, set_randseed, parse_multilvl_homo_result_by_type, get_origin_prot_id, get_seq_label_map, load_sequence, transform_dhr_scores
-from utils.metric_utils import run_pairewise_seq_identity_score, run_pairewise_TMscore
-from utils.plt_utils import get_method_name, get_color_set
+from utils.plt_utils import get_method_colors, get_method_name
 
 import logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)
@@ -23,508 +18,237 @@ logging.getLogger("fontTools").setLevel(logging.ERROR)
 matplotlib.rcParams['pdf.fonttype'] = 42
 matplotlib.rcParams['ps.fonttype'] = 42
 
-MAX_WORKERS = 28
+SUFFIX = "_mut60prd"         # mutant query id = original id + SUFFIX
+DHR_DELTA = 150              # DHR reports a distance; DHR_DELTA - d turns it into a similarity
 
-def build_urls(dt, hit):
-    prefix = f'../data/parsed_result/result_{dt}'
-    param_prefix = {
-            "blastp": "_blosum62_Q11R1",
-            "diamond": "_blosum62_Q11R1",
-        }.get(dt, "")
+# method -> parameter tag in its result file name (also the lollipop order)
+PARAM = {"blastp": "_blosum62_Q11R1", "diamond": "_blosum62_Q11R1", "mmseq2": "", "psiblast": "",
+         "hhblits": "", "near": "", "dctdomain": "", "dhr": "", "plm": "", "tmvec": ""}
+# scatter-figure order; the 2x4 grids show the first eight
+SCATTER = ["plm", "tmvec", "dctdomain", "dhr", "near", "psiblast", "hhblits", "blastp", "diamond", "mmseq2"]
 
-    url_origin = f'{prefix}_astral_originrosetta_to_astral{param_prefix}_hit{hit}.txt'
-    
-    url_mut = f"{prefix}_astral_mutrosetta_to_astral{param_prefix}_hit{hit}.txt" 
-    assert os.path.exists(url_origin) and os.path.exists(url_mut)  
-    
+
+# ---------------------------------------------------------------- homologous pairs
+def construct_homo_pairs(pairs_dir):
+    """Every (query, target) homolog pair with TM-score and identity known for both arms.
+
+    The pickles are {qid: {tid: value}}; only SCOP family/superfamily pairs were measured,
+    so every pair here is a true homolog.
+    """
+    def load(name):
+        with open(os.path.join(pairs_dir, f"{name}.pkl"), "rb") as f:
+            return pickle.load(f)
+
+    tm_orig, id_orig = load("homo_tmalign_origin"), load("homo_seqid_origin")
+    tm_mut, id_mut = load("homo_tmalign_mutrosetta"), load("homo_seqid_mutrosetta")
+
+    rows = []
+    for q, targets in tm_orig.items():
+        q_mut = q + SUFFIX
+        for t, tm_o in targets.items():
+            if t == q:
+                continue
+            tm_m = tm_mut.get(q_mut, {}).get(t)
+            i_o = id_orig.get(q, {}).get(t)
+            i_m = id_mut.get(q_mut, {}).get(t)
+            if tm_m is None or i_o is None or i_m is None:
+                continue
+            rows.append({"qid": q, "tid": t, "tm_orig": tm_o, "tm_mut": tm_m, "id_orig": i_o, "id_mut": i_m})
+    pairs = pd.DataFrame(rows)
+    pairs["delta_I"] = pairs["id_orig"] - pairs["id_mut"]      # sequence identity lost by the redesign
+    print(f"homologous pairs: {len(pairs):,} over {pairs['qid'].nunique()} queries")
+    return pairs
+
+
+# ---------------------------------------------------------------- similarity scores
+def build_urls(dt, hit=15177):
+    prefix = f"../data/parsed_result/result_{dt}"
+    url_origin = f"{prefix}_astral_originrosetta_to_astral{PARAM[dt]}_hit{hit}.txt"
+    url_mut = f"{prefix}_astral_mutrosetta_to_astral{PARAM[dt]}_hit{hit}.txt"
+    assert os.path.exists(url_origin) and os.path.exists(url_mut), f"missing parsed results for {dt}"
     return url_origin, url_mut
 
-def find_pdb_path(astral_id, PDBSTYLE_DIR, mut_type=None):
-    origin_id = get_origin_prot_id(astral_id)
-    if mut_type is None:
-        fname = f'{origin_id}.ent'
-        pdb_path = os.path.join(PDBSTYLE_DIR, origin_id[2:4], fname)
-    else:
-        fname = f'{origin_id}_{mut_type}_relax.pdb'
-        pdb_path = os.path.join(PDBSTYLE_DIR, origin_id, fname)
-    
-    return pdb_path
 
-def batch_iterable(iterable, batch_size):
-    for i in range(0, len(iterable), batch_size):
-        yield iterable[i:i + batch_size]
+def load_homolog_scores(url, dt):
+    """Scores of homologous hits (homo_type 1 = superfamily, 2 = family), keyed by original qid."""
+    df = pd.read_csv(url, sep="\t", usecols=["qid", "tid", "score", "homo_type", "rank"])
+    df = df[df["homo_type"].isin([1, 2])]
+    df["qid"] = df["qid"].str.removesuffix(SUFFIX)
+    df = df.drop_duplicates(["qid", "tid"])
+    if dt == "dhr":
+        df["score"] = DHR_DELTA - df["score"]
+    return df[["qid", "tid", "score", "rank"]]
 
-def construct_remote_homo_pairs(TM_scores, seq_scores, TM_thres=0.5, seq_thres=0.3):
-    remote_homo_pairs=[]
-    
-    for qid in TM_scores:
-        for tid in TM_scores[qid]:
-            if TM_scores[qid][tid] > TM_thres and seq_scores[qid][tid] < seq_thres:
-                remote_homo_pairs.append((qid, tid))
-         
-    print(f"Find hard pairs: {len(remote_homo_pairs)}")
-    return remote_homo_pairs
 
-def extract_similarity_scores(
-    url_origin, url_mut, data_type, 
-    mut_remote_homo_pairs, origin_remote_homo_pairs, save_path
-    ):
-    save_url = os.path.join(save_path, f'score_{data_type}.pkl')
-    
+def homologs_above_fp(url_origin, n_fp_list):
+    """For each N: homologous (qid, tid) ranked above the query's N-th false positive.
+
+    Ranks come from the ORIGINAL search only, so the same pairs are compared before and
+    after mutation. A false positive is a non-homolog (homo_type -1); fold-level hits (0)
+    and self-hits are ignored.
+    """
+    a = pd.read_csv(url_origin, sep="\t", usecols=["qid", "tid", "homo_type", "rank"])
+    a = a[a["homo_type"].isin([-1, 1, 2]) & (a["qid"] != a["tid"])]
+    a = a.sort_values(["qid", "rank"])
+    is_fp = (a["homo_type"] == -1).astype(int)
+    fp_above = is_fp.groupby(a["qid"]).cumsum() - is_fp
+    hom = a["homo_type"] > 0
+    return {N: a.loc[hom & (fp_above < N), ["qid", "tid"]].drop_duplicates() for N in n_fp_list}
+
+
+def extract_similarity_scores(url_origin, url_mut, dt, pairs, save_path, n_fp_list=(1, 10)):
+    """One row per homologous pair found in both searches; cached as score_<dt>.pkl."""
+    save_url = os.path.join(save_path, f"score_{dt}.pkl")
     if os.path.exists(save_url):
-        with open(save_url, 'rb') as f: 
-            data = pickle.load(f)  
-    else:
-        origin_search_map = parse_multilvl_homo_result_by_type(url_origin, data_type) 
-        mut_search_map = parse_multilvl_homo_result_by_type(url_mut, data_type) 
+        with open(save_url, "rb") as f:
+            table = pickle.load(f)
+        if all(f"in_fp{N}" in table for N in n_fp_list):
+            return table
 
-        def get_score(map1, map2, qid, tid):
-            return (map1.get(qid, {}).get(tid) or map2.get(qid, {}).get(tid))  
+    s_o = load_homolog_scores(url_origin, dt).rename(columns={"score": "S_orig", "rank": "rank_orig"})
+    s_m = load_homolog_scores(url_mut, dt).rename(columns={"score": "S_mut", "rank": "rank_mut"})
+    table = pairs.merge(s_o, on=["qid", "tid"]).merge(s_m, on=["qid", "tid"])
 
-        # extract mut remote homo scores
-        mut_scores = []
-        for qid, tid in tqdm(mut_remote_homo_pairs, total=len(mut_remote_homo_pairs), desc='parsing mut hard pairs'):
-            val = get_score(mut_search_map[1], mut_search_map[2], qid, tid)
-            if val: 
-                mut_score, _ = val
-                mut_scores.append(mut_score)
-            else:
-                # print(f"Skip pair since not in mut query result: qid={qid}, tid={tid}")
-                continue
+    keeps = homologs_above_fp(url_origin, n_fp_list)
+    idx = table.set_index(["qid", "tid"]).index
+    for N in n_fp_list:
+        table[f"in_fp{N}"] = idx.isin(keeps[N].set_index(["qid", "tid"]).index)
 
-        # extract origin remote homo scores
-        origin_scores = []
-        for qid, tid in tqdm(origin_remote_homo_pairs, total=len(origin_remote_homo_pairs), desc='parsing mut hard pairs'):
-            val = get_score(origin_search_map[1], origin_search_map[2], qid, tid)
-            if val: 
-                origin_score, _ = val
-                origin_scores.append(origin_score)              
-            else:
-                # print(f"Skip pair since not in query result: qid={qid}, tid={tid}")
-                continue               
-             
-        # extract nonhomo scores
-        mut_qid = [qid for qid, _ in mut_remote_homo_pairs]
-        all_mut_nonhomo = [
-            score
-            for k in [-1, 0]
-            if k in mut_search_map
-            for qid in mut_qid
-            for tid, (score, _) in mut_search_map[k][qid].items()
-        ]        
-        
-        origin_qid = [qid for qid, _ in origin_remote_homo_pairs]
-        all_origin_nonhomo = [
-            score
-            for k in [-1, 0]
-            if k in origin_search_map
-            for qid in origin_qid
-            for tid, (score, _) in origin_search_map[k][qid].items()
-            if tid == get_origin_prot_id(tid)  # filter out origin → shuffled decoy
-        ]
-        
-        # nonhomo subsample
-        def subsample(arr, target_size):
-            arr = np.array(arr)
-            if len(arr) > target_size:
-                indices = np.random.choice(len(arr), size=target_size, replace=False)
-                return arr[indices]
-            return arr
-        
-        all_mut_nonhomo_arr = np.array(all_mut_nonhomo)
-        all_origin_nonhomo_arr = np.array(all_origin_nonhomo)
-        origin_nonhomo_list = [
-            subsample(all_origin_nonhomo_arr, len(origin_scores)) for _ in range(20)
-        ]
-        mut_nonhomo_list = [
-            subsample(all_mut_nonhomo_arr, len(mut_scores)) for _ in range(20)
-        ]
-            
-        data = {
-            "origin_remote_homo_pair": np.array(origin_scores),
-            "mut_remote_homo_pair": np.array(mut_scores),
-            # "all_mut_nonhomo_arr": all_mut_nonhomo_arr,
-            # "all_origin_nonhomo_arr": all_origin_nonhomo_arr,
-            "origin_nonhomo_list": origin_nonhomo_list,
-            "mut_nonhomo_list": mut_nonhomo_list,
-        }
-        print(f"Extracted origin remote homo pair={len(origin_scores)}\tmut remote homo pair={len(mut_scores)}")
-        
-        with open(save_url, 'wb') as f: 
-            pickle.dump(data, f)
-        print(f"Saved extracted mutation data to {save_url}")  
-          
-    return data
+    with open(save_url, "wb") as f:
+        pickle.dump(table, f)
+    return table
 
-def run_batch_TMscore(homo_pairs, src_PDBSTYLE_DIR, tgt_PDBSTYLE_DIR, save_url):
-    if os.path.exists(save_url):
-        with open(save_url, 'rb') as f:
-            TM_scores = pickle.load(f)
-        print(f"TM scores already computed and saved at {save_url}")
-        
-    else:
-        print(f"Computing TM scores and saving to {save_url}")
-        tasks = {}
-        sample_qid = homo_pairs[0][0]
-        mut_type = sample_qid[sample_qid.find("mut"):] if "mut" in sample_qid else None
-        
-        for qid, tid in tqdm(homo_pairs, total=len(homo_pairs), desc='Parsing TMscore...'):
-            src_pdb_path = find_pdb_path(qid, src_PDBSTYLE_DIR, mut_type)
-            tgt_pdb_path = find_pdb_path(tid, tgt_PDBSTYLE_DIR, mut_type=None)
-            
-            if get_origin_prot_id(qid) == 'd6a1ia1' or tid == 'd6a1ia1': continue
-            tasks[f'{qid}-{tid}'] = (qid, tid, src_pdb_path, tgt_pdb_path)
-        print(f"Total tasks: {len(tasks)}")
-        
-        TM_scores = {}
-        tasks = list(tasks.values())
-        BATCH_SIZE=100000
-        total_batches = (len(tasks) + BATCH_SIZE - 1) // BATCH_SIZE        
-        for batch_idx, task_batch in enumerate(batch_iterable(tasks, BATCH_SIZE), start=1):
-            print(f"Processing batch {batch_idx}/{total_batches} ...")
-            
-            with concurrent.futures.ProcessPoolExecutor(max_workers=MAX_WORKERS) as executor:
-                futures = {executor.submit(run_pairewise_TMscore, t[2], t[3]): t for t in task_batch}
-                for future in tqdm(
-                    concurrent.futures.as_completed(futures), 
-                    total=len(futures), 
-                    desc='TM score computation'
-                    ):
-                    
-                    qid, tid, _, _ = futures[future]
-                    
-                    try:
-                        TM_scores.setdefault(qid, {})[tid] = future.result()
-                    except Exception as e:
-                        print(f"Error computing TM-score for QRY{qid}_TGT{tid}: {e}")  
-        
-        # Save results
-        with open(save_url, 'wb') as f:
-            pickle.dump(TM_scores, f)
-    
-    return TM_scores      
 
-def run_batch_seq_identity(homo_pairs, src_fasta_url, tgt_fasta_url, save_url):
-    if os.path.exists(save_url):
-        with open(save_url, 'rb') as f:
-            seq_scores = pickle.load(f)
-        print(f"seq identity already computed and saved at {save_url}")
-        
-    else:
-        print(f"Computing TM scores and saving to {save_url}")
-        seq_scores = {}
-        tasks = {}
-        src_astral_dic = load_sequence(src_fasta_url) 
-        tgt_astral_dic = load_sequence(tgt_fasta_url) 
+# ---------------------------------------------------------------- metric
+def avg_norm_dist(tables, fp_n):
+    rows = []
+    for dt, full in tables.items():
+        # NOTE: for DHR, S_orig is already DHR_DELTA - distance, so DHR_DELTA - S_orig is the
+        # raw distance; DHR is scaled by its 99th-percentile distance, the other methods by
+        # their 99th-percentile score. This reproduces the manuscript figure.
+        ruler = (DHR_DELTA - full["S_orig"]) if dt == "dhr" else full["S_orig"]
+        scale = np.quantile(ruler, 0.99)
+        t = full[full[f"in_fp{fp_n}"]]
+        d = np.abs(t["S_mut"].to_numpy() - t["S_orig"].to_numpy()) / np.sqrt(2) / scale
+        rows.append({"data_type": dt, "n": len(t), "n_all": len(full), "avg_norm_dist": d.mean()})
+    return pd.DataFrame(rows)
 
-        for qid, tid in tqdm(homo_pairs, total=len(homo_pairs), desc='Parsing Sequence Identity ...'):
-            src_sequence = src_astral_dic[qid]
-            tgt_sequence = tgt_astral_dic[tid]
-            
-            tasks[f'{qid}-{tid}'] = (qid, tid, src_sequence, tgt_sequence)
-                
-        print(f"Total tasks: {len(tasks)}")
-        
-        BATCH_SIZE=100000
-        seq_scores = {}
-        tasks = list(tasks.values())
-        total_batches = (len(tasks) + BATCH_SIZE - 1) // BATCH_SIZE     
-           
-        for batch_idx, task_batch in enumerate(batch_iterable(tasks, BATCH_SIZE), start=1):
-            print(f"Processing batch {batch_idx}/{total_batches} ...")
-            
-            with concurrent.futures.ProcessPoolExecutor(max_workers=MAX_WORKERS) as executor:
-                futures = {executor.submit(run_pairewise_seq_identity_score, t[2], t[3]): t for t in task_batch}
-                for future in tqdm(
-                    concurrent.futures.as_completed(futures), 
-                    total=len(futures), 
-                    desc='seqID score computation'
-                    ):
-                    
-                    qid, tid, _, _ = futures[future]
-                    
-                    try:
-                        seqID_score, _ = future.result()
-                        seq_scores.setdefault(qid, {})[tid] = seqID_score
-                    except Exception as e:
-                        print(f"Error computing sequence identity score for QRY{qid}_TGT{tid}: {e}")  
 
-        # Save results
-        with open(save_url, 'wb') as f:
-            pickle.dump(seq_scores, f)
-    
-    return seq_scores          
-    
-def filter_remotely_homologous_pairs(mut_fasta_url, origin_fasta_url, mut_PDBSTYLE_DIR, origin_PDBSTYLE_DIR, TM_thres=0.5, seq_thres=0.3):
-    # filter homologous pairs
-    mut_astral_dic = load_sequence(mut_fasta_url) 
-    origin_astral_dic = load_sequence(origin_fasta_url)
-    fa_id_label_map = get_seq_label_map(origin_fasta_url)
-    
-    homo_pairs = []
-    mut_homo_pair = []
-    for mut_qid in mut_astral_dic:
-        origin_qid = get_origin_prot_id(mut_qid)
-        src_labels= fa_id_label_map[origin_qid]
-        
-        for tid in origin_astral_dic:
-            tgt_labels = fa_id_label_map[tid]
-            category = check_muti_level_homolog(src_labels, tgt_labels)
-            if category in [-1, 0]: continue 
-            homo_pairs.append((origin_qid, tid)) 
-            mut_homo_pair.append((mut_qid, tid))
-    
-    dir_name = os.path.join(os.path.dirname(mut_fasta_url), "tmp")
-    os.makedirs(dir_name, exist_ok=True)
-    
-    # input homo_pairs and calculate TM scores
-    mut_tmscore_save_url = os.path.join(dir_name, "homo_tmscore_mutrosetta.pkl")
-    mut_homo_TM_scores = run_batch_TMscore(mut_homo_pair, mut_PDBSTYLE_DIR, origin_PDBSTYLE_DIR, mut_tmscore_save_url)
-    origin_tmscore_save_url = os.path.join(dir_name, "homo_tmscore_origin.pkl")
-    origin_homo_TM_scores = run_batch_TMscore(homo_pairs, origin_PDBSTYLE_DIR, origin_PDBSTYLE_DIR, origin_tmscore_save_url)
-    
-    # input homo_pairs and calculate sequence identity
-    mut_seqid_save_url = os.path.join(dir_name, "homo_seqIdentity_mutrosetta.pkl")
-    mut_homo_seq_scores = run_batch_seq_identity(mut_homo_pair, mut_fasta_url, origin_fasta_url, mut_seqid_save_url)
-    origin_seqid_save_url = os.path.join(dir_name, "homo_seqIdentity_origin.pkl")
-    origin_homo_seq_scores = run_batch_seq_identity(homo_pairs, origin_fasta_url, origin_fasta_url, origin_seqid_save_url)            
-    
-    mut_remote_homo_pairs = construct_remote_homo_pairs(
-        mut_homo_TM_scores, mut_homo_seq_scores, 
-        TM_thres, seq_thres)
-    origin_remote_homo_pairs = construct_remote_homo_pairs(
-        origin_homo_TM_scores, origin_homo_seq_scores, 
-        TM_thres, seq_thres)  
-    
-    return mut_remote_homo_pairs, origin_remote_homo_pairs          
+# ---------------------------------------------------------------- figures
+def plt_lollipop(res, fp_n, save_dir):
+    colors = get_method_colors(list(res["data_type"]))
+    fig, ax = plt.subplots(figsize=(10, 4))
+    x = np.arange(len(res))
+    for i in range(len(res)):
+        v = res.loc[i, "avg_norm_dist"]
+        ax.plot([x[i], x[i]], [0, v], color=colors[i], alpha=0.7)
+        ax.scatter(x[i], v, color=colors[i], s=100, marker="o", zorder=3)
+    ax.axhline(0, color="gray", ls="--", lw=1, alpha=0.7)
+    ax.set_xticks(x)
+    ax.set_xticklabels([get_method_name(m) for m in res["data_type"]], rotation=30, ha="right")
+    ax.set_ylabel("Normalized Distance")
+    ax.set_title(f"Normalized distance (no weights) to y=x, homolog hits above FP #{fp_n}", fontweight="bold")
+    for side in ax.spines.values():
+        side.set_linewidth(1.5)
+    fig.savefig(os.path.join(save_dir, f"lollipop_avg_norm_dist_fp{fp_n}.pdf"), bbox_inches="tight")
+    plt.close(fig)
 
-def plt_score_distribution(data_type, save_dir, log_scale=True):
-    all_dfs = []
-    for dt in data_type:
-        print(f"Processing data_type={dt}...")
-        data_url = os.path.join(save_dir, f"data/score_{dt}.pkl")
-        with open(data_url, 'rb') as f: 
-            data = pickle.load(f)  
-            
-        if log_scale:
-            # make sure all score > 0
-            def add_epsilon(arr):
-                arr = np.array(arr)
-                return np.array([v + 1e-8 for v in arr if v >= 0])
-            data = {
-                "origin_remote_homo_pair": add_epsilon(data["origin_remote_homo_pair"]),
-                "mut_remote_homo_pair": add_epsilon(data["mut_remote_homo_pair"]),
-                # "all_origin_nonhomo_arr": add_epsilon(data["all_origin_nonhomo_arr"]),
-                # "all_mut_nonhomo_arr": add_epsilon(data["all_mut_nonhomo_arr"]),
-                "origin_nonhomo_list": [add_epsilon(arr) for arr in data["origin_nonhomo_list"]],
-                "mut_nonhomo_list": [add_epsilon(arr) for arr in data["mut_nonhomo_list"]],
-            }
-                    
-        if dt == 'dhr':
-            data = {
-                "origin_remote_homo_pair": transform_dhr_scores(data["origin_remote_homo_pair"]),
-                "mut_remote_homo_pair": transform_dhr_scores(data["mut_remote_homo_pair"]),
-                # "all_origin_nonhomo_arr": transform_dhr_scores(data["all_origin_nonhomo_arr"]),
-                # "all_mut_nonhomo_arr": transform_dhr_scores(data["all_mut_nonhomo_arr"]),                
-                "origin_nonhomo_list": [transform_dhr_scores(arr) for arr in data["origin_nonhomo_list"]],
-                "mut_nonhomo_list": [transform_dhr_scores(arr) for arr in data["mut_nonhomo_list"]],
-            }
 
-        score_map = {
-            'origin_remote_homo': data['origin_remote_homo_pair'],
-            # 'origin_nonhomo': data["all_origin_nonhomo_arr"],
-            'origin_nonhomo': data["origin_nonhomo_list"][0],
-            # 'mut_remote_homo': data['mut_remote_homo_pair'],
-            'mut_remote_homo': data['mut_nonhomo_list'][0],
-            'mut_nonhomo': data["all_mut_nonhomo_arr"]
-        }
-        df_dt = pd.concat([
-            pd.DataFrame({
-                'data_type': dt,
-                'score': vals,
-                'score_type': stype
-            })
-            for stype, vals in score_map.items()
-        ], ignore_index=True)
+def _panel(ax, df, x, y, c, cmap, diagonal=False, vmin=None, vmax=None):
+    """Hexbin of y vs x coloured by the mean of c; axes clipped to the 0.5-99.5 percentiles,
+    bins with fewer than 10 pairs hidden."""
+    lo_x, hi_x = np.percentile(df[x], [0.5, 99.5])
+    lo_y, hi_y = np.percentile(df[y], [0.5, 99.5])
+    if diagonal:
+        lo_x = lo_y = min(lo_x, lo_y)
+        hi_x = hi_y = max(hi_x, hi_y)
+    hb = ax.hexbin(df[x], df[y], C=df[c], reduce_C_function=np.mean, gridsize=50, mincnt=10, cmap=cmap,
+                   extent=(lo_x, hi_x, lo_y, hi_y), vmin=vmin, vmax=vmax, rasterized=True)
+    if diagonal:
+        ax.plot([lo_x, hi_x], [lo_y, hi_y], color="grey", linestyle="--", lw=1.5, alpha=0.7)
+    ax.set_xlim(lo_x, hi_x)
+    ax.set_ylim(lo_y, hi_y)
+    return hb
 
-        all_dfs.append(df_dt)
 
-        # kde plot
-        desired_order = ['origin_nonhomo', 'origin_remote_homo', 'mut_nonhomo', 'mut_remote_homo']
-        df_dt['score_type'] = pd.Categorical(df_dt['score_type'], categories=desired_order, ordered=True)
-        df_dt['source'] = df_dt['score_type'].apply(lambda x: 'origin' if 'origin' in x else 'mut')
-        df_dt['pair_type'] = df_dt['score_type'].apply(lambda x: 'remote_homo' if 'remote_homo' in x else 'nonhomo')
-                            
-        color_set = get_color_set(1)
-        style_map = {
-            "Remotely homologous (original)": {"color": color_set[0], "linestyle": "-"},
-            "Remotely homologous (mutated)": {"color": color_set[0], "linestyle": "--"},
-            "Non-homologous (original)": {"color": color_set[1], "linestyle": "-"},
-            "Non-homologous (mutated)": {"color": color_set[1], "linestyle": "--"},
-        }
-        fig_url = os.path.join(save_dir, f"kde{'_log' if log_scale else ''}_{dt}.pdf")
-                
-        def kdeplot_with_style(x, **kwargs):
-            data = kwargs.pop("data")
-            score_type = data['score_type'].iloc[0]
-            c = color_set[0] if score_type in ['origin_remote_homo', 'mut_remote_homo'] else color_set[1]
-            l = '-' if score_type in ['origin_nonhomo', 'origin_remote_homo'] else '--'
-            sns.kdeplot(
-                data[x],
-                color=c,
-                linestyle=l,
-                fill=True,
-                linewidth=1.5,
-                clip_on=False,
-                bw_adjust=2,
-                log_scale=True if log_scale else False,
-            )          
-        
-        sns.set_theme(style="white", rc={"axes.facecolor": (0, 0, 0, 0)})
-        ax = sns.FacetGrid(df_dt, row="source", hue="pair_type", aspect=2)
-        ax.map_dataframe(kdeplot_with_style, "score")
-            
-        legend_handles = [
-            Line2D([0], [0], color=v["color"], linestyle=v["linestyle"], lw=2, label=k)
-            for k, v in style_map.items()
-        ]
-        loc = 'upper right' if dt in ['blastp', 'diamond', 'mmseq2', 'near'] else 'upper left'
-        legend = ax.fig.legend(handles=legend_handles, loc=loc, title='', fontsize=12)
-        legend.get_frame().set_facecolor("white")
-        
-        ax.figure.subplots_adjust(hspace=-.2)
-        ax.set_titles("")
-        ax.set(yticks=[], ylabel="")
-        ax.despine(bottom=True, left=True)
-        plt.savefig(fig_url)
-        plt.close()
+def plt_score_scatter(tables, fp_n, save_dir):
+    tabs = {m: tables[m][tables[m][f"in_fp{fp_n}"]].reset_index(drop=True) for m in SCATTER}
 
-def plt_metrics(data_type, data_dir):
-    def compute_aucs(pos_scores, neg_scores_list):
-        y_true = np.array([1] * len(pos_scores) + [0] * len(neg_scores_list[0]))
-        return [roc_auc_score(y_true, np.concatenate([pos_scores, neg])) for neg in neg_scores_list]
+    def per_method(x, y, c, xlabel, ylabel, clabel, cmap, fname, diagonal=False, vmin=None, vmax=None):
+        for m in SCATTER:
+            fig, ax = plt.subplots(figsize=(5, 5), constrained_layout=True)
+            hb = _panel(ax, tabs[m], x, y, c, cmap, diagonal, vmin, vmax)
+            ax.set_box_aspect(1)
+            for side in ax.spines.values():
+                side.set_visible(True)
+                side.set_linewidth(1.2)
+            ax.set_title(get_method_name(m), fontweight="bold")
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            fig.colorbar(hb, ax=ax, label=clabel, fraction=0.046, pad=0.04)
+            fig.savefig(os.path.join(save_dir, f"{fname}_{m}.pdf"), bbox_inches="tight")
+            plt.close(fig)
 
-    metric_records = []
-    for dt in data_type:
-        with open(os.path.join(data_dir, f"data/score_{dt}.pkl"), 'rb') as f:
-            data = pickle.load(f)
-        
-        transform = transform_dhr_scores if dt == 'dhr' else lambda x: x
-        
-        records = [
-            {'data_type': dt, 'origin': o, 'mut': m, 'idx': i}
-            for i, (o, m) in enumerate(zip(
-                compute_aucs(transform(data['origin_remote_homo_pair']), 
-                            [transform(arr) for arr in data['origin_nonhomo_list']]),
-                compute_aucs(transform(data['mut_remote_homo_pair']), 
-                            [transform(arr) for arr in data['mut_nonhomo_list']])
-            ))
-        ]
-        metric_records.extend(records)
+    def grid(x, y, c, xlabel, ylabel, clabel, cmap, fname, diagonal=False, vmin=None, vmax=None):
+        shared = vmin is not None
+        fig, axes = plt.subplots(2, 4, figsize=(17, 8), constrained_layout=True)
+        for ax, m in zip(axes.flat, SCATTER):
+            hb = _panel(ax, tabs[m], x, y, c, cmap, diagonal, vmin, vmax)
+            ax.set_title(get_method_name(m), loc="left", fontweight="bold")
+            ax.spines[["top", "right"]].set_visible(False)
+            if not shared:
+                fig.colorbar(hb, ax=ax, label=clabel)
+        for ax in axes[1]:
+            ax.set_xlabel(xlabel)
+        for ax in axes[:, 0]:
+            ax.set_ylabel(ylabel)
+        if shared:
+            fig.colorbar(hb, ax=axes, label=clabel, shrink=0.8)
+        fig.suptitle(f"Score before vs after mutation (up to {fp_n} false discovery)", fontweight="bold")
+        fig.savefig(os.path.join(save_dir, f"{fname}.pdf"), bbox_inches="tight")
+        plt.close(fig)
 
-    metric_result_df = pd.DataFrame(metric_records)
-    metric_result_df['data_type'] = pd.Categorical(
-        metric_result_df['data_type'], 
-        categories=data_type, ordered=True
-    )
-    metric_result_df.to_csv(os.path.join(data_dir, f"data/auroc_result.csv"), index=False)
+    per_method("S_mut", "S_orig", "delta_I", "S(Q̃, T)", "S(Q, T)", "ΔI  sequence identity lost",
+               "RdBu", "fig1_scores_by_deltaI", diagonal=True, vmin=-0.04, vmax=0.04)
+    grid("S_mut", "S_orig", "delta_I", "S(Q̃, T)", "S(Q, T)", "ΔI  sequence identity lost",
+         "RdBu", "fig1_scores_by_deltaI", diagonal=True, vmin=-0.04, vmax=0.04)
+    grid("S_mut", "S_orig", "tm_orig", "S(Q̃, T)", "S(Q, T)", "TM(Q, T)",
+         "PuBu", "fig2_scores_by_tm", diagonal=True, vmin=0.3, vmax=0.9)
+    grid("tm_orig", "S_orig", "S_mut", "TM(Q, T)", "S(Q, T)", "S(Q̃, T)", "YlGn", "fig3_orig_score_vs_tm")
+    grid("tm_mut", "S_mut", "S_orig", "TM(Q̃, T)", "S(Q̃, T)", "S(Q, T)", "YlGn", "fig4_mut_score_vs_tm")
 
-    summary_df = metric_result_df.groupby('data_type')[['origin', 'mut']].agg(['mean', 'std']).round(4)
-    summary_df.columns = ['origin_mean', 'origin_std', 'mut_mean', 'mut_std']
-    # set data_type order the same as data_type
-    
-    summary_df.to_csv(os.path.join(data_dir, f"data/metrics.csv"))
 
-    # plot bar chart without error bars
-    plt_url = os.path.join(data_dir, f"auroc_bar_plot.pdf")
-    plt.figure(figsize=(10, 4))
-    
-    color_set = get_color_set(2)
-    x = np.arange(len(data_type))
-    width = 0.35
-    
-    plt.bar(
-        x - width/2, 
-        summary_df['origin_mean'], 
-        width, 
-        label='Original', 
-        alpha=0.8,
-        color=color_set[0],
-        yerr=summary_df['origin_std'],
-        capsize=5,
-        error_kw={'elinewidth': 2, 'ecolor': 'black'}
-    ) 
-    
-    plt.bar(
-        x + width/2, 
-        summary_df['mut_mean'], 
-        width, 
-        label='Mutated', 
-        alpha=0.8,
-        color=color_set[1],
-        yerr=summary_df['mut_std'],
-        capsize=5,
-        error_kw={'elinewidth': 2, 'ecolor': 'black'}
-    )
-    
-    plt.xticks(x, [get_method_name(dt) for dt in data_type], rotation=45)
-    plt.ylim(0.5, 1.01)
-    plt.ylabel("AUROC")
-    plt.title(f'AUROC Comparison between Origin and Mutated Hard Pairs\n(with mean and standard deviation)')
-    plt.legend(
-        bbox_to_anchor=(1.05, 1), 
-        loc='upper left',
-        facecolor='white'
-    )
-    plt.tight_layout()
-    plt.savefig(plt_url)
-    plt.close()
-            
-        
 def main():
-    data_type=['blastp', 'diamond', 'mmseq2', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
-    save_dir = '../results/check_bio_structure'
-    
-    mut_fasta_url = "../data/db/astral_mutrosetta.fa"
-    tgt_fasta_url = "../data/db/astral.fa"
-    mut_PDBSTYLE_DIR = "../data/rosetta_mut"
-    origin_PDBSTYLE_DIR = "../data/db/astral_pdb/astral40/pdbstyle-2.08"
-    
-    set_randseed(seed=0)
-    
-    # construct remote homologous
-    mut_remote_homo_pairs, origin_remote_homo_pairs = filter_remotely_homologous_pairs(
-        mut_fasta_url, tgt_fasta_url, 
-        mut_PDBSTYLE_DIR, origin_PDBSTYLE_DIR, 
-        TM_thres=0.5, seq_thres=0.3)
+    ap = argparse.ArgumentParser(description="Experiment 2: structure consistency")
+    ap.add_argument("--fp", type=int, default=1, help="keep homologs ranked above the N-th false positive")
+    a = ap.parse_args()
 
-    # extract similarity score
-    save_data_dir = os.path.join(save_dir, "data")
-    os.makedirs(save_data_dir, exist_ok=True)
+    data_type = list(PARAM)
+    save_dir = "../results/check_bio_structure"
+    data_dir = os.path.join(save_dir, "data")
+    scatter_dir = os.path.join(save_dir, f"fp{a.fp}")
+    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(scatter_dir, exist_ok=True)
+
+    pairs = construct_homo_pairs("../data/db/tmp")
+
+    tables = {}
     for dt in data_type:
-        print(f"Processing {dt}...")
-        url_origin, url_mut = build_urls(dt, hit=15177)
-        
-        extract_similarity_scores(
-            url_origin, url_mut, dt, 
-            mut_remote_homo_pairs, origin_remote_homo_pairs,
-            save_data_dir
-            )    
+        url_origin, url_mut = build_urls(dt)
+        t = extract_similarity_scores(url_origin, url_mut, dt, pairs, data_dir, tuple(sorted({1, 10, a.fp})))
+        tables[dt] = t
+        print(f"  {dt:10} queries {t['qid'].nunique():4d}  pairs {len(t):,}  up to FP{a.fp} {t[f'in_fp{a.fp}'].sum():,}")
 
-    ## KDE plot
-    # Note: For efficient reproduction, we subsample non-homologous targets to match the 
-    # number of remote homologous pairs, which yields the same conclusion as using the 
-    # full dataset. To reproduce the exact figure from our paper (which uses all non-homologous 
-    # targets), replace the subsampled non-homo data with the complete set.
-    plt_score_distribution(data_type, save_dir, log_scale=True) 
-    
-    ## AUROC bar chart
-    plt_metrics(data_type, save_dir)
+    res = avg_norm_dist(tables, a.fp)
+    res.to_csv(os.path.join(data_dir, f"avg_norm_dist_fp{a.fp}.csv"), index=False)
+    res[["data_type", "avg_norm_dist"]].to_csv(os.path.join(data_dir, "metrics.csv"), index=False)
+    print(res.round(4).to_string(index=False))
 
-    
-            
+    plt_lollipop(res, a.fp, save_dir)
+    plt_score_scatter(tables, a.fp, scatter_dir)
+
+
 if __name__ == "__main__":
     main()
 
-# command
-# python sanity_check/check_bio_mut_structure.py
+

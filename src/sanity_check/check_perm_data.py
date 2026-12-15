@@ -10,7 +10,7 @@ from sklearn.metrics import roc_auc_score
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from utils.parser import load_sequence, parse_multilvl_homo_result_by_type, set_randseed, transform_dhr_scores
-from utils.plt_utils import get_method_name, get_color_set
+from utils.plt_utils import get_method_name, get_color_set, get_method_colors
 
 import logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)
@@ -39,6 +39,10 @@ sample_keys = {
             'd1w25a3', 'd2basa2', 'd1y14b2', 'd2r7ja2'], 
     'dctdomain': ['d1dlca2', 'd5axwa4', 'd6zcoa_', 'd1v6ta_', 'd3dfqa_', 'd2kq5a_', 'd3mw6a_'],
 }
+sample_keys['psiblast'] = sample_keys['blastp']
+# HHblits, MMseqs2 and DIAMOND are left out of Exp. 5: each runs a k-mer/profile prefilter
+# before alignment, so only a few dozen of the 30,354 targets get a score per query and
+# the decoy-vs-real AUROC is not defined for many queries.
 
 
 def build_urls(dt, decoy_type):
@@ -106,7 +110,7 @@ def retrieve_data_local(search_map, sampled_keys, data_type, decoy_type):
     return parsed_data_local   
     
 def plt_auroc(fasta_url, save_dir):
-    data_type=['blastp', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
+    data_type=['blastp', 'psiblast', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
     decoy_type='shuf'
     
     auroc_df_url = f"{save_dir}/data/metrics.csv"
@@ -115,10 +119,12 @@ def plt_auroc(fasta_url, save_dir):
     else:
         os.makedirs(os.path.dirname(auroc_df_url), exist_ok=True)
         auroc_data = []
-        astral_keys = load_sequence(fasta_url) 
+        skipped = []
+        astral_keys = load_sequence(fasta_url)
         for dt in data_type:
             url = build_urls(dt, decoy_type) 
             print(f"Retrieving parsed_data_local from {url}...")
+            search_map = None   # free the previous method's data first
             search_map = parse_multilvl_homo_result_by_type(url, dt)
             
             aucroc_list = []
@@ -138,9 +144,12 @@ def plt_auroc(fasta_url, save_dir):
                 score_arr = np.asarray(score)
                 label_arr = np.asarray(label)
                 
-                if data_type == 'dhr':
+                if dt == 'dhr':
                     score_arr = transform_dhr_scores(score_arr)
-                
+
+                if len(np.unique(label_arr)) < 2:   # no decoy (or no real) hits: AUROC undefined, skip
+                    skipped.append({'data_type': dt, 'query_id': qid, 'n_hits': len(label_arr), 'n_decoy': int((label_arr == 0).sum())})
+                    continue
                 aucroc = roc_auc_score(label_arr, score_arr)
                 aucroc_list.append(aucroc)
                 auroc_data.append({
@@ -152,15 +161,17 @@ def plt_auroc(fasta_url, save_dir):
         auroc_df = pd.DataFrame(auroc_data)
         auroc_df.to_csv(auroc_df_url, index=False)
         print(f"Saved AUROC data to {auroc_df_url}")
+        pd.DataFrame(skipped).to_csv(f"{save_dir}/data/skipped_queries.csv", index=False)
+        print(f"Skipped {len(skipped)} queries with only one class: {save_dir}/data/skipped_queries.csv")
     
     # plot violin plot
-    color = get_color_set()
-    color = color[:1] + color[3:]
+    color = get_method_colors(data_type)
     plt.figure(figsize=(7, 4))
     ax = sns.violinplot(
         data=auroc_df,
         x='data_type',
         y='auroc',
+        order=data_type,
         palette=color,
     )
     plt.axhline(y=0.5, color='gray', linestyle='--', linewidth=1)
@@ -184,6 +195,7 @@ def plt_dist_by_query(save_dir):
     for dt in sample_keys.keys():
         url = build_urls(dt, decoy_type) 
         
+        search_map = None   # free the previous method's data first
         search_map = parse_multilvl_homo_result_by_type(url, dt)
         keys = sample_keys[dt]
         parsed_data_local = retrieve_data_local(search_map, keys, dt, decoy_type)
@@ -217,7 +229,7 @@ def plt_distribution(parsed_data_local, data_type, save_path, logscale=True, sho
             fill=True,
             linewidth=1,
         )
-        if data_type == "near":
+        if data_type in ("near", "hhblits"):
             xmin = max(nonhomo.min(), decoy.min())
             plot_kwargs["clip"] = (xmin, None)
             
@@ -234,7 +246,7 @@ def plt_distribution(parsed_data_local, data_type, save_path, logscale=True, sho
         if logscale:
             plt.xscale('log')
         
-        if data_type == 'near':
+        if data_type in ('near', 'hhblits'):
             plt.xlim(left = xmin)                                  
         plt.title(f"KDE of {get_method_name(data_type)}")
         plt.xlabel('Score')
@@ -252,6 +264,7 @@ def qqplot(save_dir):
     for dt in sample_keys.keys():
         print(f"Processing {dt}")
         url = build_urls(dt, decoy_type)
+        search_map = None   # free the previous method's data first
         search_map = parse_multilvl_homo_result_by_type(url, dt)
         
         keys = sample_keys[dt]       
@@ -374,13 +387,13 @@ def qqplot(save_dir):
 def main():
     save_dir = "../results/check_perm_data"
     os.makedirs(save_dir, exist_ok=True)
-    
+
     set_randseed(seed=0)
-    
+
     ## Metric
     fasta_url = "../data/db/astral.fa"
     plt_auroc(fasta_url, save_dir)
-    
+
     # Case study
     plt_dist_by_query(save_dir)
     qqplot(save_dir)

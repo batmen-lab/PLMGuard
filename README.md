@@ -24,7 +24,7 @@ PLMGuard/
 │   │   └── astral_pdb/                   # ASTRAL PDB structures
 │   │       └── astral40/pdbstyle-2.08/
 │   ├── parsed_result/                    # Parsed search results 
-│   └── rosetta_mut/                      # Rosetta-relaxed mutant PDB structures (Exp. 2)
+│   └── rosetta_mut/                      # Rosetta-designed mutant structures (Exp. 2)
 ├── libs/                                 # Third-party tool source code
 ├── results/                              # Output figures and metrics (auto-created)
 └── src/                                  # Source code (this repository)
@@ -37,7 +37,7 @@ PLMGuard/
 
 #### 2. Set up conda environments
 
-Create the base evaluation environment:
+Create the base evaluation environment. This one environment runs every script under `src/`: result parsing, all six `sanity_check/` analyses, and `overall_performance.py`.
 
 ```bash
 conda create -n PLMGuard python=3.11
@@ -47,11 +47,11 @@ pip install -r requirements.txt
 
 Each PLM-based search tool requires its own environment. Follow the per-tool instructions in the linked library README. The tool-specific Python executables are set via `*_PYTHON_PATH` variables in `.env`.
 
-Additionally, build **TMscore** and place the binary at `libs/TMscore`:
+Additionally, build **TM-align** (version 20220412) and place the binary at `libs/TMalign`. It is used to build the Exp. 2 mutants and to produce every TM-score the paper reports:
 
 ```bash
-wget https://zhanggroup.org/TM-score/TMscore.cpp -O libs/TMscore.cpp
-g++ -static -O3 -ffast-math -lm -o libs/TMscore libs/TMscore.cpp
+wget https://zhanggroup.org/TM-align/TMalign.cpp -O libs/TMalign.cpp
+g++ -static -O3 -ffast-math -lm -o libs/TMalign libs/TMalign.cpp
 ```
 
 > Steps 3 and 4 are only required for running the protein similarity search methods. If you do not intend to use these methods, you may safely skip these steps.
@@ -84,7 +84,7 @@ The remaining variables in `.env` (Python paths, GPU assignments, library paths)
 **Alignment + Embedding search method**
 
 NEAR: 
- - Download our modified version from [Google Drive](https://drive.google.com/file/d/1Gdb0usMAnOneZLsMgCTSs7UI6hOhNnBp/view?usp=drive_link), or download the original version from the [repo](https://github.com/TravisWheelerLab/NEAR), and lowered the `min_seq_length` parameter in `near_embed.py` to `5`.
+ - Download our modified version from [zenodo](https://doi.org/10.5281/zenodo.19795993) (in `libs.tar.gz`, alongside the other modified libraries), or start from the [original repo](https://github.com/TravisWheelerLab/NEAR) and lower the `min_seq_length` parameter in `near_embed.py` to `5`.
 
  - Place the NEAR files under `libs/`, then set `NEAR_PYTHON_PATH` and `NEAR_SRC_DIR` accordingly.
 
@@ -95,10 +95,10 @@ NEAR:
 | Method | Version | Source |
 |---|---|---|
 | BLASTp | 2.17.0 | https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/ |
+| PSI-BLAST | 2.17.0 (reuses BLASTp) | https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/ |
+| HHblits | 3.3.0 (hh-suite) | https://github.com/soedinglab/hh-suite/releases/tag/v3.3.0 |
 | MMseqs2 | 18.8cc5cs | https://github.com/soedinglab/MMseqs2 |
 | Diamond | 2.1.14 | https://github.com/bbuchfink/diamond |
-
-
 ---
 
 ## Reproduce Figures from the Paper
@@ -178,11 +178,11 @@ Per-experiment `-k`/`-p` values (driven by target database size and analysis req
 
 | Experiment | Methods | `-p` | `-k` (DCTdomain) | `-k` (others) |
 |---|---|---|---|---|
-| 1 — Evolutionary Plausibility | all 8 | 1000 | 3000 | 1000 |
-| 2 — Structure Consistency | all 8 | 15177 | 45531 | 15177 |
-| 3 — Redundancy Stability | all 8 | 1000 | 3000 | 1000 |
-| 4 — Similarity Monotonicity | all 8 | 1000 | 3000 | 1000 |
-| 5 — Decoy Sensitivity | blastp, near, plm, tmvec, dctdomain, dhr | 30354 | 91062 | 30354 |
+| 1 — Evolutionary Plausibility | all 10 | 1000 | 3000 | 1000 |
+| 2 — Structure Consistency | all 10 | 15177 | 45531 | 15177 |
+| 3 — Redundancy Stability | all 10 | 1000 | 3000 | 1000 |
+| 4 — Similarity Monotonicity | all 10 | 1000 | 3000 | 1000 |
+| 5 — Decoy Sensitivity | blastp, psiblast, near, plm, tmvec, dctdomain, dhr | 30354 | 91062 | 30354 |
 | 6 — Representation Reliability (perm only) | dctdomain, dhr, plm, tmvec | 15177 | 45531 | 15177 |
 
 ---
@@ -191,7 +191,7 @@ Per-experiment `-k`/`-p` values (driven by target database size and analysis req
 
 Tests whether similarity scores correctly track evolutionary distance across successive stages of amino-acid substitution.
 
-**Run search methods** (all 8 methods; query = original or mutant, target = original database):
+**Run search methods** (all 10 methods; query = original or mutant, target = original database):
 
 ```bash
 cd src
@@ -200,7 +200,7 @@ source PLMs_cmds/.env
 # Run for each query in {astral.fa, astral_mutantWAG.fa}; target: astral.fa
 # -k/-p: see table above (dctdomain: -k 3000 -p 1000; all others: -k 1000 -p 1000)
 bash PLMs_cmds/run_blastp.sh -q ../data/db/astral.fa  -t ../data/db/astral.fa  -k 1000 -p 1000
-# ... repeat for diamond, mmseq2, near, plm, tmvec, dctdomain
+# ... repeat for psiblast, hhblits, diamond, mmseq2, near, plm, tmvec, dctdomain
 bash PLMs_cmds/run_dhr.sh    -q ../data/db/astral.tsv -t ../data/db/astral.tsv -k 1000 -p 1000
 ```
 
@@ -218,38 +218,28 @@ Output saved to `results/check_bio_evolution/`.
 
 Tests whether similarity scores reflect the structural relationships of mutant proteins, a task that is especially challenging in the remote-homology regime where sequence identity provides limited guidance.
 
-**Step 1 — Generate Rosetta mutants:**
+Each query domain is given a new sequence that keeps its fold: the backbone is perturbed to TM-score ≈ 0.80 against the crystal structure, 60% of the positions are redesigned with Rosetta (ref2015), and designs that fall below TM 0.5 after an unconstrained FastRelax are dropped (986 of 1000 kept).
+
+**Step 1 — Rebuild the mutants** *(optional — structure design takes days; we suggest using our `data/rosetta_mut` and `data/db/astral_{origin,mut}rosetta.{fa,tsv}` from Zenodo and skipping to Step 2. Needs PyRosetta and `libs/TMalign`.)* If you want to re-generate the mutant design yourself, you'll need PyRosetta:
+
+```bash
+pip install pyrosetta-installer
+python -c "import pyrosetta_installer; pyrosetta_installer.install_pyrosetta()"
+```
+
+Otherwise, feel free to proceed to the following scripts:
 
 ```bash
 cd src
-python utils/run_mut_rosetta.py
-```
+python utils/struct_perturb.py --target 0.80 --lo 0.78 --hi 0.82 --workers 30   # crystal/ -> origin_mc80/
+python utils/struct_ref2015.py --workers 28                                        # -> mutant/, astral_{mut,origin}rosetta.fa
 
-This samples 1000 sequences from `data/db/astral.fa`, runs Rosetta mutation and side-chain relaxation for each, and writes the mutated PDB files to `data/rosetta_mut/`.
-
-Since structure mutation is extremely time-costing, we won't suggest running this script, instead, using our generated data under `data/rosetta_mut`.
-
-**Step 2 — Filter mutants and extract origin sequences:**
-
-```bash
-python utils/filter_mut_rosetta.py \
-    --data-dir ../data/rosetta_mut
-```
-
-This scores each model with PyRosetta (CA-RMSD, fa_rep, backbone torsion, H-bonds) and produces:
-- `data/rosetta_mut/astral_mutrosetta.fa` — quality-filtered mutant sequences (CA-RMSD < 3 Å)
-- `data/rosetta_mut/astral_originrosetta.fa` — corresponding original sequences extracted from `astral.fa`
-
-Copy both FASTA files to the database directory and convert to TSV for DHR:
-
-```bash
-cp ../data/rosetta_mut/astral_mutrosetta.fa    ../data/db/
-cp ../data/rosetta_mut/astral_originrosetta.fa ../data/db/
+cp ../data/rosetta_mut/astral_{mut,origin}rosetta.fa ../data/db/
 python utils/fasta_utils.py --fasta_url ../data/db/astral_mutrosetta.fa    --type to_tsv
 python utils/fasta_utils.py --fasta_url ../data/db/astral_originrosetta.fa --type to_tsv
 ```
 
-**Step 3 — Run search methods:**
+**Step 2 — Run search methods:**
 
 ```bash
 source PLMs_cmds/.env
@@ -257,17 +247,17 @@ source PLMs_cmds/.env
 # Run for each query in {astral_originrosetta.fa, astral_mutrosetta.fa}; target: astral.fa
 # -k/-p: see table above (dctdomain: -k 45531 -p 15177; all others: -k 15177 -p 15177)
 bash PLMs_cmds/run_blastp.sh -q ../data/db/astral_originrosetta.fa  -t ../data/db/astral.fa  -k 15177 -p 15177
-# ... repeat for diamond, mmseq2, near, plm, tmvec, dctdomain
+# ... repeat for psiblast, hhblits, diamond, mmseq2, near, plm, tmvec, dctdomain
 bash PLMs_cmds/run_dhr.sh    -q ../data/db/astral_originrosetta.tsv -t ../data/db/astral.tsv -k 15177 -p 15177
 ```
 
-**Step 4 — Run sanity check:**
+**Step 3 — Run sanity check:**
 
 ```bash
 python sanity_check/check_bio_mut_structure.py
 ```
 
-Output saved to `results/check_bio_structure/`.
+Scores each method on the homologs ranked above the query's first false positive, using the pair statistics in `data/db/tmp/` (Zenodo `db` archive). Output saved to `results/check_bio_structure/`.
 
 ---
 
@@ -283,7 +273,7 @@ source PLMs_cmds/.env
 # Run for each query in {astral.fa, astral_doubshuf.fa, astral_doubself.fa}; target: astral.fa
 # -k/-p: see table above (dctdomain: -k 3000 -p 1000; all others: -k 1000 -p 1000)
 bash PLMs_cmds/run_blastp.sh -q ../data/db/astral.fa  -t ../data/db/astral.fa  -k 1000 -p 1000
-# ... repeat for diamond, mmseq2, near, plm, tmvec, dctdomain
+# ... repeat for psiblast, hhblits, diamond, mmseq2, near, plm, tmvec, dctdomain
 bash PLMs_cmds/run_dhr.sh    -q ../data/db/astral.tsv -t ../data/db/astral.tsv -k 1000 -p 1000
 ```
 
@@ -309,7 +299,7 @@ source PLMs_cmds/.env
 # Run for each query in {astral.fa, astral_trunchalf.fa, astral_truncqrt.fa}; target: astral.fa
 # -k/-p: see table above (dctdomain: -k 3000 -p 1000; all others: -k 1000 -p 1000)
 bash PLMs_cmds/run_blastp.sh -q ../data/db/astral.fa  -t ../data/db/astral.fa  -k 1000 -p 1000
-# ... repeat for diamond, mmseq2, near, plm, tmvec, dctdomain
+# ... repeat for psiblast, hhblits, diamond, mmseq2, near, plm, tmvec, dctdomain
 bash PLMs_cmds/run_dhr.sh    -q ../data/db/astral.tsv -t ../data/db/astral.tsv -k 1000 -p 1000
 ```
 
@@ -335,7 +325,7 @@ source PLMs_cmds/.env
 # Query: astral.fa | Target: astral_shuf_ori.fa
 # -k/-p: see table above (dctdomain: -k 91062 -p 30354; all others: -k 30354 -p 30354)
 bash PLMs_cmds/run_blastp.sh -q ../data/db/astral.fa  -t ../data/db/astral_shuf_ori.fa  -k 30354 -p 30354
-# ... repeat for near, plm, tmvec, dctdomain
+# ... repeat for psiblast, near, plm, tmvec, dctdomain
 bash PLMs_cmds/run_dhr.sh    -q ../data/db/astral.tsv -t ../data/db/astral_shuf_ori.tsv -k 30354 -p 30354
 ```
 
@@ -385,4 +375,4 @@ After running all six experiments, generate the combined bubble plot:
 python sanity_check/overall_performance.py
 ```
 
-Output saved to `results/overall_performance/overall_performance_bubble.pdf`.
+Output saved to `results/overall_performance/overall_performance_bubble.pdf`; the value behind every bubble is in `results/overall_performance/data/metrics.csv`.

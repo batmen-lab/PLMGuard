@@ -155,6 +155,108 @@ def parse_blast_data(url):
                 
                 yield (curr_query_id, sid, raw_bit, evalue)
 
+def parse_psiblast_data(url):
+    """PSI-BLAST, keeping only the final iteration's hit list per query.
+
+    psiblast run with -num_iterations > 1 prints one "Results from round N" block per
+    iteration, so a query appears several times with a profile that keeps improving. The
+    benchmark wants the converged search, i.e. the highest round each query reached --
+    which is not always `-num_iterations`, because psiblast stops early on convergence
+    ("Search has CONVERGED!") and then prints no further round for that query.
+
+    Unlike parse_blast_data this cannot stream: the last round for a query is only known
+    once the next query starts or the file ends. Hits are therefore buffered per query and
+    the winning round is emitted in rank order.
+
+    The output layout is the thing to get right. psiblast emits, per iteration:
+
+        Results from round N
+        Query= <id>
+        Sequences used in model and found again:          (round >= 2)
+          <hits>
+        Sequences not found previously or not previously below threshold:
+          <hits>
+
+    so `Query=` repeats once **per round**, not once per query. Flushing on every `Query=`
+    line therefore emits all rounds -- which shows up as 3x the expected hit count and the
+    same target appearing several times per query at different scores.
+
+    Both "Sequences ..." sub-sections belong to the same round and are concatenated; each is
+    internally sorted by e-value, so the merged list is not monotonic in score and is sorted
+    before being yielded so `rank` means what it does for the other methods.
+    """
+    rounds = {}          # round number -> list of hits, for the query being read
+    curr_query_id = ''
+    curr_iter = 1
+    score_zone = False
+
+    def flush(qid, rounds):
+        if not qid or not rounds:
+            return []
+        best = {}
+        for q, sid, bit, ev in rounds[max(rounds)]:
+            if sid not in best or bit > best[sid][2]:
+                best[sid] = (q, sid, bit, ev)
+        return sorted(best.values(), key=lambda h: -h[2])
+
+    with open(url, 'r') as fp:
+        for line in fp:
+            line = line.rstrip().rstrip("\n")
+            if len(line) <= 0: continue
+
+            if line.startswith("Results from"):
+                curr_iter = int(line.split()[-1])
+                score_zone = False
+
+            elif line.startswith("Query="):
+                qid = line.split()[1]
+                if qid != curr_query_id:
+                    yield from flush(curr_query_id, rounds)
+                    rounds = {}
+                    curr_query_id = qid
+                # curr_iter is NOT reset here: the "Results from round N" line that sets it
+                # comes immediately *before* this one.
+                score_zone = False
+
+            elif line.startswith("Sequences"): score_zone = True
+            elif line.startswith("Lambda"): score_zone = False
+            else:
+                if not score_zone: continue
+                data = line.split()
+                # The id is the first token and the last two columns are bit score and
+                # e-value, as in parse_blast_data.
+                sid = data[0]
+                try:
+                    evalue = float(data[-1])
+                    raw_bit = float(data[-2])
+                except ValueError:
+                    continue
+                rounds.setdefault(curr_iter, []).append((curr_query_id, sid, raw_bit, evalue))
+
+    yield from flush(curr_query_id, rounds)
+
+
+def parse_hhblits_data(url):
+    """HHblits `-blasttab` output.
+
+    Columns are BLAST tabular order:
+        qid tid %id alnlen mismatch gapopen qstart qend tstart tend evalue score
+    so the HMM-HMM comparison score is the last column and the e-value the one before it.
+    Rows arrive sorted by e-value ascending, i.e. score descending, per query.
+    """
+    res = []
+    assert url.endswith(('.tab', '.tsv'))
+
+    with open(url, 'r') as fp:
+        for line in fp:
+            line = line.rstrip().rstrip("\n")
+            if len(line) <= 0: continue
+            arr = line.split()
+            if len(arr) < 12: continue
+            res.append([arr[0], arr[1], float(arr[11]), float(arr[10])])
+    return res
+
+
 def parse_mmseq2_data(url):
     res = []
     with open(url, 'r') as fp:
@@ -196,6 +298,8 @@ ParserFunctionMap = {
     "dhr": parse_dhr_data,
     "dctdomain": parse_dctdomain_data,
     "blastp": parse_blast_data,
+    "psiblast": parse_psiblast_data,
+    "hhblits": parse_hhblits_data,
     "mmseq2": parse_mmseq2_data,
     "near": parse_near_data,
     "diamond": parse_diamond_data
@@ -268,21 +372,22 @@ def parse_multilvl_homo_result_by_type(input_path, data_type):
                     
     else:
         assert os.path.exists(input_path), f"Input path= {input_path}"
+        os.makedirs(os.path.dirname(save_url), exist_ok=True)
         with open(input_path, 'r') as f:
             parsed_result = f.readlines()
-            
+
         qt_result = {
             -1: defaultdict(dict),
             0: defaultdict(dict),
             1: defaultdict(dict),
             2: defaultdict(dict),
         }
-        
+
         for row in tqdm(parsed_result[1:], desc='Sparsing batch...'):
             curr_id, tgt_id, score, homo_type, rank, *rest = row.strip().split('\t')
             score, homo_type, rank = float(score), int(homo_type), int(rank)
-            qt_result[homo_type][curr_id][tgt_id] = (score, rank)
-        
+            qt_result[homo_type][curr_id].setdefault(tgt_id, (score, rank))
+
         with open(save_url, 'wb') as fp:
             pickle.dump(qt_result, fp)
     
@@ -293,10 +398,10 @@ def parse_multilvl_homo_result_by_type(input_path, data_type):
     return qt_result
 
 def parse_search_result_by_type(input_path, save_path, data_type, fasta_url):
-    skip_max_hits_check = ['dctdomain', 'blastp', 'psiblast', 'mmseq2', 'diamond', 'near']
-    skip_score_order_check = ['blastp', 'psiblast', 'mmseq2', 'diamond']
-    files_w_evalue = ['blastp', 'psiblast', 'mmseq2', 'diamond']
-    result_file_types = ('.out', '.txt', '.tsv', '.csv')
+    skip_max_hits_check = ['dctdomain', 'blastp', 'psiblast', 'hhblits', 'mmseq2', 'diamond', 'near']
+    skip_score_order_check = ['blastp', 'psiblast', 'hhblits', 'mmseq2', 'diamond']
+    files_w_evalue = ['blastp', 'psiblast', 'hhblits', 'mmseq2', 'diamond']
+    result_file_types = ('.out', '.txt', '.tsv', '.csv', '.tab')
     
     assert data_type in ParserFunctionMap.keys()
 

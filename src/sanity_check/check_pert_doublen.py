@@ -8,7 +8,7 @@ import numpy as np
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from utils.parser import parse_multilvl_homo_result_by_type, transform_dhr_scores
-from utils.plt_utils import get_method_name, get_color_set
+from utils.plt_utils import get_method_name, get_color_set, get_method_colors
 
 import logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)
@@ -105,6 +105,14 @@ def plt_joint_density_plots(data_all, data_type, decoy_type, save_dir, sample=Tr
             'doubshuf': (80, 170),
             'doubself': (80, 170)
             },
+        'psiblast': {
+            'doubshuf': (0, 500),
+            'doubself': (0, 500)
+            },
+        'hhblits': {
+            'doubshuf': (0, 500),
+            'doubself': (0, 500)
+            },
     }
     
     # subfigure for each data type
@@ -125,7 +133,7 @@ def plt_joint_density_plots(data_all, data_type, decoy_type, save_dir, sample=Tr
         x_min = min(subgroup_df['origin_score'].min(), subgroup_df['decoy_score'].min())
         x_max = max(subgroup_df['origin_score'].max(), subgroup_df['decoy_score'].max())
         
-        x_min, x_max = truncated_range_map[dt].get(decoy_type, (x_min, x_max))
+        x_min, x_max = truncated_range_map.get(dt, {}).get(decoy_type, (0, np.percentile(np.r_[subgroup_df['origin_score'], subgroup_df['decoy_score']], 99)))
         g = sns.jointplot(
             data=subgroup_df, x="origin_score", y="decoy_score", 
             kind='kde', fill=True,
@@ -192,8 +200,8 @@ def compare_metric(data_type, data_dir):
         metric = results_df[(results_df['data_type']==dt) & (results_df['decoy_type']=='doubshuf')]['avg_norm_dist'].values[0]
         doubshuf_values.append(metric)
         
-    fig, ax = plt.subplots(figsize=(10,4))
-    palette = get_color_set()  
+    fig, ax = plt.subplots(figsize=(14,4))
+    palette = get_method_colors(data_type)
       
     y_line = 0
     offset = 0.15
@@ -226,7 +234,7 @@ def compare_metric(data_type, data_dir):
 
      
 def main():
-    data_type=['blastp', 'diamond', 'mmseq2', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
+    data_type=['blastp', 'diamond', 'mmseq2', 'psiblast', 'hhblits', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
     save_dir = "../results/check_pert_doublen"
     os.makedirs(save_dir, exist_ok=True)
     

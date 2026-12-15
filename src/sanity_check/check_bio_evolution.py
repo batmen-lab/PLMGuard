@@ -14,7 +14,7 @@ from tqdm import tqdm
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from utils.parser import load_sequence, get_origin_prot_id, parse_score_by_type, transform_dhr_scores
 from utils.metric_utils import run_pairewise_seq_identity_score
-from utils.plt_utils import get_method_name, get_color_set
+from utils.plt_utils import get_method_name, get_color_set, get_method_colors
 
 import logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)
@@ -56,7 +56,7 @@ def retrieve_data(url_origin, url_mut, data_type, save_path):
     for decoy_prot_id in decoy_search_map_homo:
         assert '_mut' in decoy_prot_id
         origin_prot_id = get_origin_prot_id(decoy_prot_id)
-        origin_homo_arr = origin_search_map_homo[origin_prot_id]
+        origin_homo_arr = origin_search_map_homo.get(origin_prot_id, [])
         mut_homo_arr = decoy_search_map_homo[decoy_prot_id]
         
         curr_mkey = ''
@@ -66,11 +66,11 @@ def retrieve_data(url_origin, url_mut, data_type, save_path):
 
         for prot_id, tgt_id, score in mut_homo_arr:
             key = '{}_{}'.format(prot_id, tgt_id)
-            homoscore_map[curr_mkey][key] = score
+            homoscore_map[curr_mkey].setdefault(key, score)
             
         for prot_id, tgt_id, score in origin_homo_arr:
             key = '{}_{}'.format(prot_id, tgt_id)
-            homoscore_map['origin'][key] = score
+            homoscore_map['origin'].setdefault(key, score)
 
     df = []
     for mkey1, mkey2 in  [('origin', 'mut_t1'), ('mut_t1', 'mut_t2'), ('mut_t2', 'mut_t3'), ('mut_t3', 'mut_t4'), ('mut_t4', 'mut_t5')]:
@@ -99,7 +99,7 @@ def plt_radar_plot(data_all, group_type, data_type, save_dir):
             
             score = subgroup_df['delta_score'].values
             if dt == 'dhr':
-                score = transform_dhr_scores(score)
+                score = -score
             label = (score > 0).astype(int)
 
             auprc_score = average_precision_score(label, np.abs(score))
@@ -111,7 +111,7 @@ def plt_radar_plot(data_all, group_type, data_type, save_dir):
                         
     # plot radar plot
     N = len(group_type)
-    colors = get_color_set()
+    colors = get_method_colors(data_type)
     
     values_list = [score_dic[dt] for dt in data_type]
     labels = [get_method_name(i) for i in data_type]
@@ -219,6 +219,20 @@ def plt_joint_density_plot(data_all, data_type, mut_type, save_dir, sample=True,
             'mut_t2_to_mut_t3': (0, 0.9),
             'mut_t3_to_mut_t4': (0, 0.8),
             'mut_t4_to_mut_t5': (0, 0.8)
+        },
+        'psiblast': {
+            'origin_to_mut_t1': (0, 500),
+            'mut_t1_to_mut_t2': (0, 550),
+            'mut_t2_to_mut_t3': (0, 600),
+            'mut_t3_to_mut_t4': (0, 650),
+            'mut_t4_to_mut_t5': (0, 700)
+        },
+        'hhblits': {
+            'origin_to_mut_t1': (0, 650),
+            'mut_t1_to_mut_t2': (0, 600),
+            'mut_t2_to_mut_t3': (0, 700),
+            'mut_t3_to_mut_t4': (0, 600),
+            'mut_t4_to_mut_t5': (0, 750)
         }
     }
     # subfigure for each data type
@@ -244,7 +258,7 @@ def plt_joint_density_plot(data_all, data_type, mut_type, save_dir, sample=True,
             if dt in truncated_range_map:
                 x_min, x_max = truncated_range_map[dt].get(mut_stage, (x_min, x_max))
             else: 
-                continue
+                x_min, x_max = 0, np.percentile(np.r_[subgroup_df['score_from'], subgroup_df['score_to']], 99)
 
             g = sns.jointplot(
                 data=subgroup_df, x="score_from", y="score_to", 
@@ -294,7 +308,8 @@ def plt_len_stat(url, save_dir=None):
 
 def plt_mut_rate(url_origin, url_mut, save_dir=None, max_workers=8):
     data_save_url = os.path.join(f"{save_dir}/data", "mutation_rate_data.csv")
-    
+    mut_stages = ['mut_t1', 'mut_t2', 'mut_t3', 'mut_t4', 'mut_t5']
+
     if os.path.exists(data_save_url):
         mut_changes_df = pd.read_csv(data_save_url)
         print("Loaded existing mutation rate data.")
@@ -302,8 +317,7 @@ def plt_mut_rate(url_origin, url_mut, save_dir=None, max_workers=8):
         print("Computing mutation rate data...")
         astral_origin = load_sequence(url_origin)
         astral_mut = load_sequence(url_mut)
-        mut_stages = ['mut_t1', 'mut_t2', 'mut_t3', 'mut_t4', 'mut_t5']
-        
+
         tasks = []
         for seq_id in astral_origin:
             seq_origin = astral_origin[seq_id]
@@ -353,7 +367,7 @@ def process_task(args):
     
             
 def main(args):
-    data_type=['blastp', 'diamond', 'mmseq2', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
+    data_type=['blastp', 'diamond', 'mmseq2', 'psiblast', 'hhblits', 'near', 'dctdomain', 'dhr', 'plm', 'tmvec']
     group_type=['origin_to_mut_t1', 'mut_t1_to_mut_t2', 'mut_t2_to_mut_t3', 'mut_t3_to_mut_t4', 'mut_t4_to_mut_t5']
     save_dir = "../results/check_bio_evolution"
     os.makedirs(save_dir, exist_ok=True)
@@ -369,8 +383,8 @@ def main(args):
     data_all.to_csv(os.path.join(f"{save_dir}/data", f"homo_score_{args.mut_type}_all.csv"))
 
     ## summary statistic
-    plt_len_stat(url="../data/db/astral.fa", save_path=save_dir)
-    plt_mut_rate(url_origin="../data/db/astral.fa", url_mut=f"../data/db/astral_{args.mut_type}.fa", save_path=save_dir)    
+    plt_len_stat(url="../data/db/astral.fa", save_dir=save_dir)
+    plt_mut_rate(url_origin="../data/db/astral.fa", url_mut=f"../data/db/astral_{args.mut_type}.fa", save_dir=save_dir)    
 
     ## quantitative plot
     plt_radar_plot(data_all, group_type, data_type, save_dir)
