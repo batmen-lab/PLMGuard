@@ -1,11 +1,3 @@
-# PLMGuard — Python 3.11. One environment covers everything under src/:
-#   conda create -n PLMGuard python=3.11 && conda activate PLMGuard
-#   pip install -r requirements.txt
-
-# Result parsing (utils/parser.py) and all six sanity_check analyses.
-# Also covers PSI-BLAST and HHblits, whose parsers need nothing beyond these.
-# Upper bounds are deliberate: pandas 3 and matplotlib 4 are untested here, and a
-# fresh `pip install` picks them up otherwise.
 biopython>=1.85,<2
 numpy>=2.3.1,<3
 pandas>=2.3.0,<3
@@ -14,5 +6,3 @@ seaborn>=0.13.2,<1
 scikit-learn>=1.7.0,<2
 tqdm>=4.67.1,<5
 pyvolve>=1.1.0,<2
-
-
