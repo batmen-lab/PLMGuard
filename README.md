@@ -1,4 +1,4 @@
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.19795993.svg)](https://doi.org/10.5281/zenodo.19795993)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.19795992.svg)](https://doi.org/10.5281/zenodo.19795992)
 # PLMGuard
 
 PLMGuard is a diagnostic framework for protein sequence search that probes whether similarity scores are biologically meaningful, semantically coherent, and resistant to manipulation. It helps distinguish trustworthy search signals from opaque embedding-based similarity across six complementary experiments.
@@ -30,7 +30,7 @@ PLMGuard/
 └── src/                                  # Source code (this repository)
 ```
 
-- **Reference databases** (including `astral_pdb/`), **Library dependencies (PLM methods)**, **Rosetta-mutated structures** — download from [zenodo](https://doi.org/10.5281/zenodo.19795993)
+- **Reference databases** (including `astral_pdb/`), **Library dependencies (PLM methods)**, **Rosetta-mutated structures** — download from [zenodo](https://doi.org/10.5281/zenodo.19795992)
 - **PDB structures** — shipped inside the Zenodo `db` archive as `db/astral_pdb/`; or fetch from [pdbstyle-2.08](https://scop.berkeley.edu/downloads/pdbstyle/pdbstyle-sel-gs-bib-40-2.08.tgz) 
 - **Parsed search results** - see *Reproduce Figures from the Paper* section
 
@@ -72,7 +72,7 @@ The remaining variables in `.env` (Python paths, GPU assignments, library paths)
 
 #### 4. Set up search methods
 
-**PLM-based methods** — download our modified versions from [zenodo](https://doi.org/10.5281/zenodo.19795993), place in `libs/`, and follow the per-tool environment setup:
+**PLM-based methods** — download our modified versions from [zenodo](https://doi.org/10.5281/zenodo.19795992), place in `libs/`, and follow the per-tool environment setup:
 
 | Method | Environment variable |
 |---|---|
@@ -84,7 +84,7 @@ The remaining variables in `.env` (Python paths, GPU assignments, library paths)
 **Alignment + Embedding search method**
 
 NEAR: 
- - Download our modified version from [zenodo](https://doi.org/10.5281/zenodo.19795993) (in `libs.tar.gz`, alongside the other modified libraries), or start from the [original repo](https://github.com/TravisWheelerLab/NEAR) and lower the `min_seq_length` parameter in `near_embed.py` to `5`.
+ - Download our modified version from [zenodo](https://doi.org/10.5281/zenodo.19795992) (in `libs.tar.gz`, alongside the other modified libraries), or start from the [original repo](https://github.com/TravisWheelerLab/NEAR) and lower the `min_seq_length` parameter in `near_embed.py` to `5`.
 
  - Place the NEAR files under `libs/`, then set `NEAR_PYTHON_PATH` and `NEAR_SRC_DIR` accordingly.
 
